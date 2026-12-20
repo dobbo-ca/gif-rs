@@ -16,9 +16,14 @@ input; CI appends a 0x00 byte to each seed.
 All targets run with `-rss_limit_mb=2048 -malloc_limit_mb=512`, so an allocation outside the
 limits is a crash.
 
-Seeds are the parity corpus. They are fetched at build time, not stored in git. Inputs that a
-run grows go to `tests/fuzz/corpus/<target>`; the workflow keeps them in an Actions cache and
-uploads them as the `corpus-<target>` artifact.
+Seeds are the parity corpus. They are fetched at build time, not stored in git. The image build
+(`.github/ci/Dockerfile`, stages `data` and `fuzz`) copies every corpus `.gif` into the `data`
+layer, not only into the BuildKit cache mount, so a job that restores the layers from the Actions
+cache gets the same seeds without downloading. Fewer than 300 seeds fails the build. All targets
+share `tests/fuzz/seeds`; a build that runs the `fuzz` stage prints `corpus seeds <target>: N`
+for `decode`, `decoder_reuse` and `read_info`. Inputs that a run grows go to
+`tests/fuzz/corpus/<target>`; the workflow keeps them in an Actions cache and uploads them as the
+`corpus-<target>` artifact.
 
 ## Schedule and dispatch
 
