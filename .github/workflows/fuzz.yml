@@ -55,7 +55,6 @@ jobs:
           context: .
           file: .github/ci/Dockerfile
           target: fuzz
-          build-args: CORPUS_RUN=${{ github.run_id }}-${{ github.run_attempt }}
           load: true
           push: false
           tags: gif-fuzz:local
@@ -69,7 +68,7 @@ jobs:
           key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
           restore-keys: fuzz-corpus-${{ matrix.target }}-
       # docker create + start, not a RUN layer: a BuildKit cache hit would skip the fuzzing.
-      # Seeds: the corpus (tests/fuzz/seeds, copied in the image build) and the fuzz-grown files;
+      # Seeds: the corpus (tests/fuzz/seeds, made in the image layers) and the fuzz-grown files;
       # new inputs go to the first corpus dir.
       - run: |
           mkdir -p corpus/${{ matrix.target }}

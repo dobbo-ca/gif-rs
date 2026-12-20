@@ -91,13 +91,16 @@ RUN --mount=type=cache,id=gif-rs-target-imagers,sharing=locked,target=/imagers/t
     || { printf '#!/bin/sh\nexit 1\n' > /usr/local/bin/imagers-oracle && chmod +x /usr/local/bin/imagers-oracle; }
 
 # The public corpus (tests/parity/corpus.toml: sizes and SHA-256 are checked) in a cache mount, so
-# a build downloads it once. sharing=locked: two builds never download at once. Only a list of the
-# .gif files reaches the layer; the stages that read the corpus mount the same cache and depend on
-# this stage through that list. An entry with an empty sha256 fails this stage (exit 3) and the
-# log shows the PIN line to write into corpus.toml.
+# a build downloads it once. sharing=locked: two builds never download at once. A list of the
+# .gif files and the fuzz seeds (/seeds: every listed file, named by its path under /data/x with /
+# replaced by __, as `run.sh gather` names them) reach the layer; the stages that read the corpus
+# mount the same cache and depend on this stage through that list. Fewer than 300 seeds, or a
+# listed file that cannot be copied, fails this stage. An entry with an empty sha256 fails this
+# stage (exit 3) and the log shows the PIN line to write into corpus.toml.
 # A cache mount is not saved to the Actions cache, and each hosted job starts a new builder, so the
 # mount is empty there. CORPUS_RUN (the workflow run id) makes the fetch run again in each build,
 # so a fetch layer restored from the Actions cache never leaves the readers with an empty mount.
+# The fuzz stage reads only /seeds, which a restored layer carries, so fuzz.yml does not set it.
 FROM debian:bookworm-slim AS data
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates \
     && rm -rf /var/lib/apt/lists/*
@@ -105,7 +108,14 @@ COPY tests/parity/fetch.sh tests/parity/corpus.toml /parity/
 ARG CORPUS_RUN=0
 RUN --mount=type=cache,id=gif-rs-data,target=/data,sharing=locked \
     echo "corpus run $CORPUS_RUN" && sh /parity/fetch.sh /parity/corpus.toml /data \
-    && (cd /data/x && find . -type f -name '*.gif' | sort) > /data.list && wc -l /data.list
+    && (cd /data/x && find . -type f -name '*.gif' | sort) > /data.list && wc -l /data.list \
+    && mkdir -p /seeds \
+    && while IFS= read -r f; do \
+         n=${f#./}; cp "/data/x/$n" "/seeds/$(printf '%s' "$n" | sed 's#/#__#g')" || exit 1; \
+       done < /data.list \
+    && n=$(find /seeds -type f -name '*.gif' | wc -l) \
+    && { [ "$n" -ge 300 ] || { echo "corpus seeds: $n, want >= 300" >&2; exit 1; }; } \
+    && echo "corpus seeds: $n"
 
 # The mutations of the corpus (giforacle -gen: truncations, bit flips, length-field edits,
 # sub-block length edits, LZW code size edits; 40 per seed file, deterministic). Made once here
@@ -170,17 +180,16 @@ RUN rustup toolchain install nightly --profile minimal \
     && cargo install cargo-fuzz --locked --version 0.13.1
 ENV CARGO_NET_OFFLINE=true
 
-# Seeds are the corpus (tests/data and the public sets), copied here, not kept twice in git. The
-# targets read one option byte at the end, so each seed gets a 0x00 byte.
+# Seeds are the corpus (tests/data and the public sets), not kept twice in git. The public-set
+# seeds are made in the `data` layer, not read from the cache mount, so a layer restored from the
+# Actions cache still has them. All targets share tests/fuzz/seeds; the build prints the count
+# once per target. The targets read one option byte at the end, so each seed gets a 0x00 byte.
 FROM fuzz-tools AS fuzz
 COPY . .
-COPY --from=data /data.list /data.list
-RUN --mount=type=cache,id=gif-rs-data,target=/data,sharing=locked,readonly \
-    sh tests/parity/run.sh gather tests/fuzz/seeds tests/data . \
-    && sh tests/parity/run.sh gather tests/fuzz/seeds /data/x . \
+COPY --from=data /seeds/ tests/fuzz/seeds/
+RUN sh tests/parity/run.sh gather tests/fuzz/seeds tests/data . \
     && n=$(find tests/fuzz/seeds -type f -name '*.gif' | wc -l) \
-    && { [ "$n" -ge 300 ] || { echo "fuzz seeds: $n, want >= 300" >&2; exit 1; }; } \
-    && echo "fuzz seeds: $n" \
+    && for t in decode decoder_reuse read_info; do echo "corpus seeds $t: $n"; done \
     && find tests/fuzz/seeds -type f -exec sh -c 'printf "\0" >> "$1"' _ {} \; \
     && cargo +nightly fuzz build --fuzz-dir tests/fuzz
 
