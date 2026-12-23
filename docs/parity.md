@@ -1,6 +1,6 @@
 # Parity
 
-All of this runs in CI only (the `parity` job). Nothing runs on the owner's Mac.
+All of this runs in CI only (the `parity` job). Nothing runs on a developer machine.
 
 ## Oracles
 
