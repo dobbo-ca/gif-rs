@@ -1,6 +1,6 @@
 # Benchmarks
 
-Information only. There is no speed bar and no gate. The owner decided this for gif-rs: GIF
+Information only. There is no speed bar and no gate. Decided in review for gif-rs: GIF
 decode time is dominated by serial LZW, and the first frame of a typical file is small.
 
 `examples/bench.rs <dir> <reps>` decodes each file with one `Decoder` and `decode_into` and
