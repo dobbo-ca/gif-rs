@@ -103,14 +103,21 @@ full() {
   if [ -d /gen ]; then cp -a /gen/. $W/mut/ || bad=1; else run giforacle -gen $W/corpus $W/mut; fi
   cp -al $W/corpus/. $W/all/ && cp -al $W/mut/. $W/all/ || bad=1
 
-  run giforacle $W/all $W/c
-  run gif-oracle --threads 1 $W/all $W/r1
-  run gif-oracle $W/all $W/rn
-  imagers-oracle $W/all $W/im || echo "imagers-oracle failed (information only)" >&2
+  # The four passes only read $W/all, and each writes its own directory: run them at once. The
+  # status comes from `wait`, as `bad=1` set inside a `&` job is lost.
+  giforacle $W/all $W/c & p1=$!
+  gif-oracle --threads 1 $W/all $W/r1 & p2=$!
+  gif-oracle $W/all $W/rn & p3=$!
+  imagers-oracle $W/all $W/im & p4=$!
+  wait $p1 || { echo "FAILED: giforacle" >&2; bad=1; }
+  wait $p2 || { echo "FAILED: gif-oracle --threads 1" >&2; bad=1; }
+  wait $p3 || { echo "FAILED: gif-oracle" >&2; bad=1; }
+  wait $p4 || echo "imagers-oracle failed (information only)" >&2
 
   # giflib vs gif-rs: every output file is identical (.rgba, .info, .err tokens).
   diff -rq $W/c $W/r1 > $W/d-giflib
-  pairs $W/c giflib $W/r1 gif-rs > $W/p-giflib
+  : > $W/p-giflib
+  if [ -s $W/d-giflib ]; then pairs $W/c giflib $W/r1 gif-rs > $W/p-giflib; fi
   { cat $W/p-giflib; cat $W/d-giflib; } > $W/d.t && mv $W/d.t $W/d-giflib
   diff -rq $W/r1 $W/rn > $W/d-threads
   imagers $W/c $W/im $W/im
