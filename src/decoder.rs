@@ -176,6 +176,15 @@ enum Mode<'a> {
     Alloc(&'a mut Vec<u8>),
 }
 
+/// What the first frame is painted on.
+enum Canvas<'a> {
+    /// The caller's slice, zeroed already.
+    Slice(&'a mut [u8]),
+    /// The new `Vec` and its final size, which is reserved. It is zero-filled only up to the end
+    /// of the lowest row painted so far, so a bad file does not pay for the whole canvas.
+    Grow(&'a mut Vec<u8>, usize),
+}
+
 /// A decoder that keeps its tables and buffers across calls. A later call makes no heap
 /// allocation if its first frame is no wider, and it has no more extension blocks, than an
 /// earlier decode on this decoder.
@@ -325,7 +334,7 @@ impl Decoder {
         r: &mut Reader<'_>,
         data: &[u8],
         f: &Frame,
-        mut out: Option<&mut [u8]>,
+        mut out: Option<&mut Canvas<'_>>,
         canvas_width: u32,
         cancel: &AtomicBool,
     ) -> Result<bool, Error> {
@@ -371,10 +380,21 @@ impl Decoder {
                     return Err(Error::Cancelled);
                 }
                 lzw.get_line(r, &mut self.line, fw, cancel)?;
-                if let (Some(pal), Some(o)) = (&pal, out.as_deref_mut()) {
-                    let row =
-                        compose::row_mut(o, canvas_width, f.left, u32::from(f.top) + y, f.width)
-                            .ok_or(Error::OutputSize)?;
+                if let (Some(pal), Some(canvas)) = (&pal, out.as_deref_mut()) {
+                    let cy = u32::from(f.top) + y;
+                    let o: &mut [u8] = match canvas {
+                        Canvas::Slice(o) => o,
+                        Canvas::Grow(v, _) => {
+                            // Within the reserved size: no row is below the canvas.
+                            let end = (cy as usize + 1) * canvas_width as usize * 4;
+                            if v.len() < end {
+                                v.resize(end, 0);
+                            }
+                            v
+                        }
+                    };
+                    let row = compose::row_mut(o, canvas_width, f.left, cy, f.width)
+                        .ok_or(Error::OutputSize)?;
                     compose::paint_row(row, &self.line, pal);
                 }
                 y += step;
@@ -464,12 +484,12 @@ impl Decoder {
         // The output. The canvas starts as transparent black.
         let mut bad_size = false;
         let want_pixels = !matches!(mode, Mode::Info);
-        let (out, decode): (Option<&mut [u8]>, bool) = match mode {
+        let (mut out, decode): (Option<Canvas<'_>>, bool) = match mode {
             Mode::Info => (None, false),
             Mode::Into(o) => {
                 if compose::rgba_size(cw, ch) == Some(o.len()) {
                     o.fill(0);
-                    (Some(o), true)
+                    (Some(Canvas::Slice(o)), true)
                 } else {
                     bad_size = true;
                     (None, true)
@@ -480,19 +500,22 @@ impl Decoder {
                 self.ledger.reserve(n)?;
                 v.clear();
                 v.try_reserve_exact(n).map_err(|_| Error::OutOfMemory)?;
-                v.resize(n, 0);
-                (Some(v.as_mut_slice()), true)
+                (Some(Canvas::Grow(v, n)), true)
             }
         };
 
         // The first frame. `read_info` skips the LZW data.
         if decode {
-            let has_table = self.decode_frame(&mut r, data, &frame, out, cw, cancel)?;
+            let has_table = self.decode_frame(&mut r, data, &frame, out.as_mut(), cw, cancel)?;
             if want_pixels && !has_table {
                 return Err(Error::NoColorTable);
             }
             if bad_size {
                 return Err(Error::OutputSize);
+            }
+            // The rows below the frame.
+            if let Some(Canvas::Grow(v, n)) = out {
+                v.resize(n, 0);
             }
         } else {
             parse::skip_blocks(&mut r)?;

@@ -273,6 +273,21 @@ fn interlaced_1_to_17_rows() {
 }
 
 #[test]
+fn interlaced_frame_smaller_than_the_canvas() {
+    let px = pixels(4, 2 * 11, 4);
+    let d = Gif::new(6, 20, &P4)
+        .image(&Img::new(2, 11).at(3, 4).interlaced(), &px)
+        .trailer();
+    let want = place(6, 20, 3, 4, 2, &rgba(&P4, &px));
+    assert_eq!(ok(&d).1, want);
+    let mut out = vec![0xAA; want.len()];
+    Decoder::new()
+        .decode_into(&d, &mut out, &Limits::default(), &no())
+        .unwrap();
+    assert_eq!(out, want);
+}
+
+#[test]
 fn canvas_grows_to_the_frame() {
     // The frame passes the screen on the right and at the bottom.
     let px = pixels(1, 5 * 2, 4);
