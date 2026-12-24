@@ -1,6 +1,5 @@
 name: ci
 on:
-  pull_request: {}
   push: { branches: [main] }
   workflow_dispatch: {}
   # /ci (pr.yml).
@@ -20,8 +19,8 @@ jobs:
   # ubuntu-24.04 for x86_64 and ubuntu-24.04-arm (native, no emulator) for the arm64 jobs. gif-rs
   # has no private dependency: no token, no secret. The layers are saved to the Actions cache (one
   # scope per job).
-  # A PR (and /ci) needs only `test`; arm64, parity, parity-ref and parity-arm64 run on main and on
-  # workflow_dispatch.
+  # /ci runs only `test`; arm64, parity, parity-ref and parity-arm64 run on main and on
+  # workflow_dispatch. On a push to main, `test` only warms the cache that /ci reads.
   test:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -41,12 +40,12 @@ jobs:
         with:
           context: .
           file: .github/ci/Dockerfile
-          target: ci
+          # Push: build the tools and the fetch layer only; /ci has already run the checks.
+          target: ${{ github.event_name == 'push' && 'toolchain' || 'ci' }}
           push: false
           outputs: type=cacheonly
           cache-from: type=gha,scope=gif-rs-test
-          # Only main and dispatch runs export: a PR's cache is scoped to its ref, so no other PR
-          # could read it, and the export takes about two minutes. A /ci run cannot write the cache.
+          # Only main and dispatch runs export. A /ci run cannot write the cache.
           cache-to: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && 'type=gha,mode=max,scope=gif-rs-test' || '' }}
 
   # The unit tests and the decode tests on a native aarch64 runner. gif-rs has no SIMD, so this
