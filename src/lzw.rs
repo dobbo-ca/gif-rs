@@ -213,15 +213,19 @@ impl Lzw {
             } else {
                 // Its regular code: if in pixel range simply add it to the output stream,
                 // otherwise trace the codes linked list until the prefix is in pixel range.
+                // The first byte of what this code writes, if it is known from the output.
+                let mut first = None;
                 if crnt_code < clear_code {
                     // This is simple: its pixel scalar, so add it to output.
                     if let Some(p) = line.get_mut(i) {
                         *p = crnt_code as u8;
+                        first = Some(*p);
                     }
                     i += 1;
                 } else if let Some(n) =
                     self.expand(crnt_code, last_code, clear_code, &mut line[i..])
                 {
+                    first = line.get(i).copied();
                     i += n;
                 } else {
                     let mut crnt_prefix;
@@ -278,18 +282,17 @@ impl Lzw {
                     let n = self.cached(last_code, clear_code);
                     self.prefix[ix(self.running_code - 2)] = last_code as u16;
 
-                    let of = if crnt_code == self.running_code - 2 {
-                        last_code
-                    } else {
-                        crnt_code
-                    };
-                    let c = if self.cached(of, clear_code) != 0 {
-                        i32::from(self.first[ix(of)])
-                    } else {
-                        prefix_char(&self.prefix, of, clear_code)
-                    };
-                    self.suffix[ix(self.running_code - 2)] = c as u8;
-                    self.cache(ix(self.running_code - 2), ix(last_code), n, c as u8);
+                    // A cached or literal string starts with that byte. giflib walks the chain.
+                    let c = first.unwrap_or_else(|| {
+                        let of = if crnt_code == self.running_code - 2 {
+                            last_code
+                        } else {
+                            crnt_code
+                        };
+                        prefix_char(&self.prefix, of, clear_code) as u8
+                    });
+                    self.suffix[ix(self.running_code - 2)] = c;
+                    self.cache(ix(self.running_code - 2), ix(last_code), n, c);
                 }
                 last_code = crnt_code;
             }
@@ -375,6 +378,18 @@ impl Lzw {
         // The image can't contain more than LZ_BITS per code.
         if self.running_bits > LZ_BITS {
             return Err(Error::ImageDefect);
+        }
+
+        // Four bytes at once while the sub-block has them (fewer than 12 bits are held here, so
+        // they fit). They are of this sub-block, so no read or error moves.
+        if self.crnt_shift_state < self.running_bits
+            && self.buf_left >= 4
+            && let Some(w) = r.data().get(self.buf_pos..).and_then(<[u8]>::first_chunk)
+        {
+            self.crnt_shift_dword |= u64::from(u32::from_le_bytes(*w)) << self.crnt_shift_state;
+            self.crnt_shift_state += 32;
+            self.buf_pos += 4;
+            self.buf_left -= 4;
         }
 
         while self.crnt_shift_state < self.running_bits {
