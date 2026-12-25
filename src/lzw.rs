@@ -31,6 +31,10 @@
 //! (`buf_left` is `Buf[0]`, the bytes left in the sub-block, and `buf_pos` is `Buf[1]`, the
 //! offset of the next byte in the input); the tables are fixed arrays; every index is masked to
 //! 12 bits, which changes nothing because giflib's own checks keep it in range.
+//! Also, a code whose chain is complete when the code is defined has its string cached in
+//! 8-byte pieces (`len`, `first`, `chunk`, `back`); one that fits the rest of the line is copied
+//! from them, with no walk of one byte per step and no `Stack`. Every other code takes giflib's
+//! path.
 
 use crate::error::Error;
 use crate::parse;
@@ -53,6 +57,12 @@ pub(crate) struct Lzw {
     prefix: [u16; 4096], // Prefix[LZ_MAX_CODE + 1]
     suffix: [u8; 4096],  // Suffix[LZ_MAX_CODE + 1]
     stack: [u8; 4096],   // Stack[LZ_MAX_CODE] (one spare entry)
+    // The cache of code strings. An entry `e >= clear_code + 2` is valid if `prefix[e]` is set and
+    // `len[e]` is not 0; the entries below `clear_code` are the roots, set by `setup`.
+    len: [u16; 4096],    // Length of the string, 0: not cached
+    first: [u8; 4096],   // Its first byte
+    chunk: [u64; 4096],  // Its last 1 to 8 bytes (little endian), from an 8-byte boundary
+    back: [u16; 4096],   // The code of the string before those, if it is over 8 bytes
     bits_per_pixel: i32, // BitsPerPixel
     clear_code: i32,     // ClearCode
     eof_code: i32,       // EOFCode
@@ -75,6 +85,10 @@ impl Lzw {
             prefix: [NO_SUCH_U16; 4096],
             suffix: [0; 4096],
             stack: [0; 4096],
+            len: [0; 4096],
+            first: [0; 4096],
+            chunk: [0; 4096],
+            back: [0; 4096],
             bits_per_pixel: 0,
             clear_code: 0,
             eof_code: 0,
@@ -111,6 +125,12 @@ impl Lzw {
         self.crnt_shift_state = 0; // No information in CrntShiftDWord.
         self.crnt_shift_dword = 0;
         self.prefix.fill(NO_SUCH_U16);
+        for k in 0..self.clear_code {
+            let k = ix(k);
+            self.len[k] = 1;
+            self.first[k] = k as u8;
+            self.chunk[k] = k as u64;
+        }
     }
 
     /// `DGifGetLine`: decodes `line_len` pixels into `line` (0 means the frame width). After the
@@ -199,6 +219,10 @@ impl Lzw {
                         *p = crnt_code as u8;
                     }
                     i += 1;
+                } else if let Some(n) =
+                    self.expand(crnt_code, last_code, clear_code, &mut line[i..])
+                {
+                    i += n;
                 } else {
                     let mut crnt_prefix;
                     if i32::from(self.prefix[ix(crnt_code)]) == NO_SUCH_CODE {
@@ -250,14 +274,22 @@ impl Lzw {
                     && self.running_code - 2 < (LZ_MAX_CODE + 1)
                     && i32::from(self.prefix[ix(self.running_code - 2)]) == NO_SUCH_CODE
                 {
+                    // Before `prefix` changes: `last_code` can be the entry being defined.
+                    let n = self.cached(last_code, clear_code);
                     self.prefix[ix(self.running_code - 2)] = last_code as u16;
 
-                    let c = if crnt_code == self.running_code - 2 {
-                        prefix_char(&self.prefix, last_code, clear_code)
+                    let of = if crnt_code == self.running_code - 2 {
+                        last_code
                     } else {
-                        prefix_char(&self.prefix, crnt_code, clear_code)
+                        crnt_code
+                    };
+                    let c = if self.cached(of, clear_code) != 0 {
+                        i32::from(self.first[ix(of)])
+                    } else {
+                        prefix_char(&self.prefix, of, clear_code)
                     };
                     self.suffix[ix(self.running_code - 2)] = c as u8;
+                    self.cache(ix(self.running_code - 2), ix(last_code), n, c as u8);
                 }
                 last_code = crnt_code;
             }
@@ -266,6 +298,76 @@ impl Lzw {
         self.last_code = last_code;
         self.stack_ptr = stack_ptr;
         Ok(())
+    }
+
+    /// The length of the cached string of `code`, 0 if it is not cached.
+    fn cached(&self, code: i32, clear_code: i32) -> usize {
+        let k = ix(code);
+        if code < clear_code || (code <= LZ_MAX_CODE && self.prefix[k] != NO_SUCH_U16) {
+            usize::from(self.len[k])
+        } else {
+            0
+        }
+    }
+
+    /// Caches entry `e`: the string of entry `p`, of length `n` (0: not cached), and then `c`.
+    fn cache(&mut self, e: usize, p: usize, n: usize, c: u8) {
+        let (e, p) = (e & MASK, p & MASK);
+        // A string of 4095 bytes or more is left to the walk, which has giflib's limit.
+        if n == 0 || n >= MASK - 1 {
+            self.len[e] = 0;
+            return;
+        }
+        if n.is_multiple_of(8) {
+            self.chunk[e] = u64::from(c);
+            self.back[e] = p as u16;
+        } else {
+            self.chunk[e] = self.chunk[p] | u64::from(c) << (8 * (n % 8));
+            self.back[e] = self.back[p];
+        }
+        self.len[e] = (n + 1) as u16;
+        self.first[e] = self.first[p];
+    }
+
+    /// Writes the string of `crnt_code` (not a root) to the start of `out` from the cache and gives
+    /// its length, or `None` (`out` untouched) if it is not cached or does not fit.
+    fn expand(
+        &self,
+        crnt_code: i32,
+        last_code: i32,
+        clear_code: i32,
+        out: &mut [u8],
+    ) -> Option<usize> {
+        // The one code that may be used before it is defined: `last_code`'s string and then its
+        // first byte.
+        let next = crnt_code == self.running_code - 2 && self.prefix[ix(crnt_code)] == NO_SUCH_U16;
+        let code = if next { last_code } else { crnt_code };
+        let n = self.cached(code, clear_code);
+        let total = n + usize::from(next);
+        if n == 0 || total > out.len() {
+            return None;
+        }
+        let mut k = ix(code);
+        let mut at = (n - 1) & !7;
+        let last = self.chunk[k].to_le_bytes();
+        // The bytes past the string are of codes still to come: a whole 8-byte store if it fits.
+        if let Some(d) = out.get_mut(at..at + 8) {
+            d.copy_from_slice(&last);
+        } else {
+            for (d, &b) in out.get_mut(at..n)?.iter_mut().zip(&last) {
+                *d = b;
+            }
+        }
+        while at != 0 {
+            at -= 8;
+            k = ix(i32::from(self.back[k]));
+            out.get_mut(at..at + 8)?
+                .copy_from_slice(&self.chunk[k].to_le_bytes());
+        }
+        if next {
+            *out.get_mut(n)? = self.first[ix(code)];
+        }
+        Some(total)
     }
 
     /// `DGifDecompressInput`: the next code from the bit stream.

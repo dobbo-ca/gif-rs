@@ -18,7 +18,8 @@ Without SIMD there is no scalar and SIMD split, no runtime CPU detection and no
 
 - No `unwrap`, `expect`, `panic!`, `todo!` or `unimplemented!` in non-test code (denied by
   clippy). Slices are read with `get`, iterators and `split_at_checked`. `[]` indexing appears only where it
-  cannot panic: `src/lzw.rs` on its fixed 4096-entry tables through the 12-bit mask `ix()`,
+  cannot panic: `src/lzw.rs` on its fixed 4096-entry tables through the 12-bit mask `ix()` (and
+  `line[i..]` inside `while i < line_len`),
   `src/compose.rs` on 256-entry palettes indexed by a `u8`, and constant indexes into
   fixed-size arrays in `src/parse.rs`. Clippy does not check this (`clippy::indexing_slicing`
   is not denied).
