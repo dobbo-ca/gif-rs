@@ -96,6 +96,18 @@ fn lzw_bad_prefix_and_empty_block() {
 }
 
 #[test]
+fn lzw_undefined_code_past_the_next() {
+    // clear, 0, 7 (the next code is 6), 6, in 3 bits. giflib gives the new entry the suffix 2,
+    // not the first byte of what 7 wrote.
+    let mut z = Lzw::new();
+    z.setup(2, 5, 1);
+    let mut line = [9u8; 5];
+    z.get_line(&mut Reader::new(&[2, 0xC4, 0x0D, 0]), &mut line, 5, &NO)
+        .unwrap();
+    assert_eq!(line, [0, 0, 2, 0, 2]);
+}
+
+#[test]
 fn lzw_data_too_big() {
     // Width 3, height 0: LineLen 0 means the width and PixelCount goes below 0.
     let mut z = Lzw::new();
@@ -320,4 +332,77 @@ fn lzw_clear_code_flood_honours_cancel() {
             .unwrap_err(),
         Error::ImageDefect
     );
+}
+
+/// `px` (values under 4) as LZW sub-blocks of min code size 2, with a clear when the table is
+/// full.
+fn lzw_encode(px: &[u8]) -> Vec<u8> {
+    let (mut acc, mut bits, mut bytes) = (0u32, 0u32, Vec::new());
+    let mut table = std::collections::HashMap::new();
+    let (mut next, mut width) = (6u16, 3u32);
+    let mut emit = |code: u16, width: u32| {
+        acc |= u32::from(code) << bits;
+        bits += width;
+        while bits >= 8 {
+            bytes.push(acc as u8);
+            acc >>= 8;
+            bits -= 8;
+        }
+    };
+    emit(4, width);
+    let mut cur = u16::from(px[0]);
+    for &p in &px[1..] {
+        if let Some(&c) = table.get(&(cur, p)) {
+            cur = c;
+            continue;
+        }
+        emit(cur, width);
+        table.insert((cur, p), next);
+        next += 1;
+        if next > (1 << width) && width < 12 {
+            width += 1;
+        }
+        if next == 4096 {
+            emit(4, width);
+            table.clear();
+            (next, width) = (6, 3);
+        }
+        cur = u16::from(p);
+    }
+    emit(cur, width);
+    emit(5, width);
+    emit(0, 7); // pads the last byte
+    let mut data = Vec::new();
+    for block in bytes.chunks(255) {
+        data.push(block.len() as u8);
+        data.extend_from_slice(block);
+    }
+    data.push(0);
+    data
+}
+
+#[test]
+fn lzw_strings_of_every_length_at_every_row_width() {
+    // One long run (strings that grow by one, up to hundreds of bytes), then a repeating pattern
+    // and noise (short strings, clears), so strings cross rows.
+    let mut px = vec![1u8; 30_000];
+    px.extend((0..15_000u32).map(|i| (i / 7 % 4) as u8));
+    let mut x = 1u32;
+    px.extend((0..15_000).map(|_| {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        (x % 4) as u8
+    }));
+    let data = lzw_encode(&px);
+    for width in [1, 7, 8, 9, 100, 600, 40_000, 60_000] {
+        let mut z = Lzw::new();
+        z.setup(2, width as u16, (px.len() / width) as u16);
+        let mut r = Reader::new(&data);
+        let mut line = vec![0u8; width];
+        for (y, want) in px.chunks_exact(width).enumerate() {
+            z.get_line(&mut r, &mut line, width, &NO).unwrap();
+            assert!(line == want, "width {width} row {y}");
+        }
+    }
 }

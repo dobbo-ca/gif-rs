@@ -30,7 +30,8 @@
 //! the input is a byte cursor, not a `FILE`; the sub-block buffer `Private->Buf` is not copied
 //! (`buf_left` is `Buf[0]`, the bytes left in the sub-block, and `buf_pos` is `Buf[1]`, the
 //! offset of the next byte in the input); the tables are fixed arrays; every index is masked to
-//! 12 bits, which changes nothing because giflib's own checks keep it in range.
+//! 12 bits, which changes nothing because giflib's own checks keep it in range; the first byte of
+//! a new table entry comes from the trace just made, not from a second `DGifGetPrefixChar` walk.
 
 use crate::error::Error;
 use crate::parse;
@@ -193,8 +194,12 @@ impl Lzw {
             } else {
                 // Its regular code: if in pixel range simply add it to the output stream,
                 // otherwise trace the codes linked list until the prefix is in pixel range.
+                // `first` is the first byte of the string of `crnt_code`, for the new table
+                // entry below: the trace ends on it, so no second walk (`DGifGetPrefixChar`).
+                let first;
                 if crnt_code < clear_code {
                     // This is simple: its pixel scalar, so add it to output.
+                    first = crnt_code as u8;
                     if let Some(p) = line.get_mut(i) {
                         *p = crnt_code as u8;
                     }
@@ -233,6 +238,8 @@ impl Lzw {
                     if stack_ptr >= LZ_MAX_CODE || crnt_prefix > LZ_MAX_CODE {
                         return Err(Error::ImageDefect);
                     }
+                    // The root. It is `c` above too, unless the code is past the next one (below).
+                    first = crnt_prefix as u8;
                     // Push the last character on stack.
                     self.stack[ix(stack_ptr)] = crnt_prefix as u8;
                     stack_ptr += 1;
@@ -251,13 +258,15 @@ impl Lzw {
                     && i32::from(self.prefix[ix(self.running_code - 2)]) == NO_SUCH_CODE
                 {
                     self.prefix[ix(self.running_code - 2)] = last_code as u16;
-
-                    let c = if crnt_code == self.running_code - 2 {
-                        prefix_char(&self.prefix, last_code, clear_code)
+                    // A code still undefined here (past the next one): giflib gives NO_SUCH_CODE.
+                    let c = if crnt_code > clear_code
+                        && i32::from(self.prefix[ix(crnt_code)]) == NO_SUCH_CODE
+                    {
+                        NO_SUCH_CODE as u8
                     } else {
-                        prefix_char(&self.prefix, crnt_code, clear_code)
+                        first
                     };
-                    self.suffix[ix(self.running_code - 2)] = c as u8;
+                    self.suffix[ix(self.running_code - 2)] = c;
                 }
                 last_code = crnt_code;
             }
