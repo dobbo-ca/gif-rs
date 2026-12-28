@@ -124,7 +124,8 @@ gives. Highlights (read dgif_lib.c for the rest):
 
 `src/lzw.rs` ports giflib 5.2.1 `DGifSetupDecompress`, `DGifGetLine`, `DGifDecompressLine`,
 `DGifGetPrefixChar`, `DGifDecompressInput`, `DGifBufferedInput` exactly (giflib is MIT; the
-attribution is in the file header and in NOTICE). Keep the same state (Prefix/Suffix/Stack
+attribution is in the file header and in NOTICE). One shortcut: the first byte of a new table entry
+comes from the trace of the current code, not from a second walk (`DGifGetPrefixChar`). Keep the same state (Prefix/Suffix/Stack
 arrays of LZ_MAX_CODE+1 = 4096, RunningCode, RunningBits, MaxCode1, CrntShiftState/DWord,
 LastCode, StackPtr, the sub-block buffer `Buf[0]` count and `Buf[1]` cursor), the same order of
 checks and the same error at every point:
