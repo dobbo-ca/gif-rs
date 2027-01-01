@@ -195,7 +195,8 @@ enum Canvas<'a> {
 #[derive(Default)]
 pub struct Decoder {
     info: Info,
-    lzw: Option<Box<Lzw>>,
+    /// At most one element: a `Vec`, because its allocation can fail with an error.
+    lzw: Vec<Lzw>,
     line: Vec<u8>,
     ledger: Ledger,
 }
@@ -373,12 +374,15 @@ impl Decoder {
             .try_reserve_exact(fw)
             .map_err(|_| Error::OutOfMemory)?;
         self.line.resize(fw, 0);
-        // The LZW tables, boxed once.
-        if self.lzw.is_none() {
+        // The LZW tables, allocated once.
+        if self.lzw.is_empty() {
             self.reserve(size_of::<Lzw>())?;
-            self.lzw = Some(Box::new(Lzw::new()));
+            self.lzw
+                .try_reserve_exact(1)
+                .map_err(|_| Error::OutOfMemory)?;
+            self.lzw.push(Lzw::new());
         }
-        let Some(lzw) = self.lzw.as_deref_mut() else {
+        let Some(lzw) = self.lzw.first_mut() else {
             return Err(Error::OutOfMemory);
         };
 
@@ -440,12 +444,7 @@ impl Decoder {
             ..Info::default()
         };
         self.info.extensions.clear();
-        let held = (if self.lzw.is_some() {
-            size_of::<Lzw>()
-        } else {
-            0
-        })
-        .saturating_add(self.line.capacity());
+        let held = (self.lzw.capacity() * size_of::<Lzw>()).saturating_add(self.line.capacity());
         self.ledger.reset(limits.max_alloc, held)?;
         // The kept list is only metadata: if this call has no room for it, free it.
         let list = self
