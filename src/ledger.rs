@@ -40,6 +40,11 @@ impl Ledger {
         Ok(())
     }
 
+    /// Gives back `n` booked bytes, for a buffer that was freed.
+    pub(crate) fn release(&mut self, n: usize) {
+        self.used = self.used.saturating_sub(n);
+    }
+
     /// The most bytes booked at once in this call.
     #[cfg(test)]
     pub(crate) fn peak(&self) -> usize {

@@ -39,12 +39,14 @@ impl Decoder {
 
 - A later `decode_into` (or `read_info`) on a `Decoder` makes ZERO heap allocations if its first
   frame is no wider, and it has no more extension blocks, than an earlier decode on that
-  `Decoder` (tests/alloc.rs proves it with a counting global allocator).
+  `Decoder` (tests/alloc.rs proves it with a counting global allocator). The exception: a call
+  whose `max_alloc` has no room for the kept extension list frees it.
 - `read_info` parses up to the first image descriptor, skips (does not decode) the first frame's
   LZW sub-blocks, then scans the rest. `decode`/`decode_into` decode the first frame instead of
   skipping it, then scan the rest. Both fill the same `Info`, with one exception: under a tight
   `max_alloc`, `extensions` and `extensions_truncated` can differ between `read_info`, `decode`
-  and `decode_into`, because the list is charged against what the output and the tables left.
+  and `decode_into`, because the list gets what the output and the tables leave: it is freed if
+  they do not fit beside it.
   A first frame with width 0, height 0 or over `i32::MAX` pixels is `ReadFailed` in every mode,
   checked right after the canvas limits and before any output is sized.
 - Cancel: checked per record, per decoded line, per scanned frame, and at every LZW clear code

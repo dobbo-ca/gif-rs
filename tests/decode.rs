@@ -898,3 +898,101 @@ fn extensions_under_a_tight_max_alloc_are_truncated_without_error() {
     assert!(i.extensions_truncated);
     assert!(i.extensions.len() < 4096);
 }
+
+/// A `w` x `h` canvas with a 1x1 frame and `n` empty comment blocks before it.
+fn comments_first(n: usize, w: u16, h: u16) -> Vec<u8> {
+    let mut g = Gif::new(w, h, &P2);
+    for _ in 0..n {
+        g = g.ext(0xFE, &[]);
+    }
+    g.image(&Img::new(1, 1), &[0]).trailer()
+}
+
+#[test]
+fn extensions_before_the_image_never_fail_a_decode() {
+    let l = Limits {
+        max_alloc: 20 << 10,
+        ..Limits::default()
+    };
+    let d = comments_first(400, 1, 1);
+    let (i, out) = gif::decode(&d, &l, &no()).unwrap();
+    assert!(i.extensions_truncated);
+    assert_eq!(out, [255, 0, 0, 255]);
+    let mut buf = [0u8; 4];
+    let j = Decoder::new()
+        .decode_into(&d, &mut buf, &l, &no())
+        .unwrap()
+        .clone();
+    assert!(j.extensions_truncated);
+    assert_eq!(buf, [255, 0, 0, 255]);
+
+    // The default `max_extensions`: 1440 x 1440 x 4 bytes of output in 8 MiB.
+    let l = Limits {
+        max_alloc: 8 << 20,
+        ..Limits::default()
+    };
+    let (i, _) = gif::decode(&comments_first(4096, 1440, 1440), &l, &no()).unwrap();
+    assert!(i.extensions_truncated);
+}
+
+#[test]
+fn a_truncated_list_stays_a_prefix() {
+    // The list is dropped for the tables; the block after the frame must not come back alone.
+    let mut g = Gif::new(1, 1, &P2);
+    for _ in 0..400 {
+        g = g.ext(0xFE, &[]);
+    }
+    let d = g.image(&Img::new(1, 1), &[0]).ext(0xFE, &[]).trailer();
+    let l = Limits {
+        max_alloc: 20 << 10,
+        ..Limits::default()
+    };
+    let (i, _) = gif::decode(&d, &l, &no()).unwrap();
+    assert!(i.extensions_truncated && i.extensions.is_empty());
+}
+
+#[test]
+fn the_list_of_one_file_does_not_fail_the_next() {
+    let clean = comments_first(0, 1, 1);
+    let mut out = [0u8; 4];
+    let l = Limits {
+        max_alloc: 20 << 10,
+        ..Limits::default()
+    };
+    let mut d = Decoder::new();
+    d.read_info(&comments_first(400, 1, 1), &l, &no()).unwrap();
+    for _ in 0..3 {
+        let i = d.decode_into(&clean, &mut out, &l, &no()).unwrap();
+        assert!(!i.extensions_truncated);
+    }
+
+    // A later call with a smaller `max_alloc` than the kept list.
+    let mut d = Decoder::new();
+    d.read_info(&comments_first(4096, 1, 1), &Limits::default(), &no())
+        .unwrap();
+    let l = Limits {
+        max_alloc: 64 << 10,
+        ..Limits::default()
+    };
+    let i = d.read_info(&clean, &l, &no()).unwrap();
+    assert!(!i.extensions_truncated);
+    assert!(d.decode_into(&clean, &mut out, &l, &no()).is_ok());
+}
+
+#[test]
+fn clear_codes_at_every_table_fill() {
+    // A clear after a short run must still reset what a longer run before it wrote. Few colours,
+    // so that codes the decoder has not defined yet are common.
+    let px = pixels(13, 200 * 200, 2);
+    for clears in [
+        &[1, 2, 4, 8, 16][..],
+        &[3000, 3010, 3100][..],
+        &[5000, 5001, 5200, 9000, 9040][..],
+        &[200, 4000, 4001, 4300][..],
+    ] {
+        let d = Gif::new(200, 200, &P4)
+            .image_lzw(&Img::new(200, 200), &lzw_encode(&px, 2, clears))
+            .trailer();
+        assert_eq!(ok(&d).1, rgba(&P4, &px), "{clears:?}");
+    }
+}

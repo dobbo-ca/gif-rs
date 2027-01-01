@@ -66,7 +66,8 @@
 //! [`decode`] decodes in one call and [`read_info`] reads the metadata without decoding the first
 //! frame. [`Decoder`] keeps its buffers across calls: [`Decoder::decode_into`] writes into the
 //! caller's slice and makes no heap allocation on a later call whose first frame is no wider, and
-//! that has no more extension blocks, than an earlier decode on the same decoder.
+//! that has no more extension blocks, than an earlier decode on the same decoder (unless a tight
+//! `max_alloc` made it free the extension list).
 #![forbid(unsafe_code)]
 #![cfg_attr(
     not(test),

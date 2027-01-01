@@ -189,11 +189,14 @@ enum Canvas<'a> {
 /// allocation if its first frame is no wider, and it has no more extension blocks, than an
 /// earlier decode on this decoder.
 ///
-/// Memory the decoder keeps counts against `Limits::max_alloc` of every call.
+/// Memory the decoder keeps counts against `Limits::max_alloc` of every call. The extension list
+/// is the exception: a call that has no room for it frees it, and a later call allocates it
+/// again.
 #[derive(Default)]
 pub struct Decoder {
     info: Info,
-    lzw: Option<Box<Lzw>>,
+    /// At most one element: a `Vec`, because its allocation can fail with an error.
+    lzw: Vec<Lzw>,
     line: Vec<u8>,
     ledger: Ledger,
 }
@@ -203,8 +206,8 @@ pub struct Decoder {
 /// Parses up to the first image descriptor, skips the first frame's LZW sub-blocks (so LZW
 /// errors and [`Error::NoColorTable`] are not found here), then scans the rest. The result is
 /// the [`Info`] that [`decode`] gives for the same input, except that under a tight `max_alloc`
-/// `extensions` and `extensions_truncated` can differ: `decode` has booked its output and tables
-/// first, so it may have less room for the extension list.
+/// `extensions` and `extensions_truncated` can differ: `decode` also needs room for its output
+/// and tables, and drops the extension list if they do not fit beside it.
 ///
 /// Limits: `max_width`, `max_height` and `max_pixels` apply to the canvas; `max_extensions`
 /// caps `Info::extensions`; `max_alloc` caps the extension list. The cancel flag is read per
@@ -275,7 +278,7 @@ impl Decoder {
     /// Decodes the first frame into `out` as RGBA8. `out.len()` must be
     /// [`Info::output_size`] (call [`Decoder::read_info`] first). Makes no heap allocation if
     /// its first frame is no wider, and it has no more extension blocks, than an earlier decode
-    /// on this decoder.
+    /// on this decoder (unless a tight `max_alloc` made it free the extension list).
     ///
     /// Limits: as [`decode`]. The caller's `out` is not charged to `max_alloc`.
     ///
@@ -296,9 +299,27 @@ impl Decoder {
         Ok(&self.info)
     }
 
+    /// Books `n` bytes for a buffer that pixels need. If they do not fit, drops the extension
+    /// list and tries again: metadata never fails a call.
+    fn reserve(&mut self, n: usize) -> Result<(), Error> {
+        if self.ledger.reserve(n).is_ok() {
+            return Ok(());
+        }
+        self.info.extensions_truncated |= !self.info.extensions.is_empty();
+        let list = std::mem::take(&mut self.info.extensions);
+        self.ledger
+            .release(list.capacity() * size_of::<Extension>());
+        drop(list);
+        self.ledger.reserve(n)
+    }
+
     /// Records an extension block. A block that does not fit the limits is not recorded and
     /// `extensions_truncated` is set: metadata never fails a call.
     fn record(&mut self, label: u8, frame: u32, raw: Range<usize>, limits: &Limits) {
+        // Nothing is recorded after a block that was not, so the list stays a prefix.
+        if self.info.extensions_truncated {
+            return;
+        }
         let exts = &mut self.info.extensions;
         if exts.len() >= limits.max_extensions {
             self.info.extensions_truncated = true;
@@ -311,15 +332,18 @@ impl Decoder {
             let extra = new_cap - cap;
             // A moving realloc holds the old and the new block at once: book the whole new one
             // (the old one is in the ledger already, so this is conservative).
-            let fits = self
-                .ledger
-                .reserve(new_cap.saturating_mul(size_of::<Extension>()))
-                .is_ok()
-                && exts.try_reserve_exact(extra).is_ok();
-            if !fits {
+            let new_size = new_cap.saturating_mul(size_of::<Extension>());
+            if self.ledger.reserve(new_size).is_err() {
                 self.info.extensions_truncated = true;
                 return;
             }
+            if exts.try_reserve_exact(extra).is_err() {
+                self.ledger.release(new_size);
+                self.info.extensions_truncated = true;
+                return;
+            }
+            // The old block is freed.
+            self.ledger.release(cap * size_of::<Extension>());
         }
         exts.push(Extension { label, frame, raw });
     }
@@ -342,7 +366,7 @@ impl Decoder {
         // old and the new one are never live together.
         let fw = usize::from(f.width);
         if self.line.capacity() < fw {
-            self.ledger.reserve(fw - self.line.capacity())?;
+            self.reserve(fw - self.line.capacity())?;
             self.line = Vec::new();
         }
         self.line.clear();
@@ -350,12 +374,15 @@ impl Decoder {
             .try_reserve_exact(fw)
             .map_err(|_| Error::OutOfMemory)?;
         self.line.resize(fw, 0);
-        // The LZW tables, boxed once.
-        if self.lzw.is_none() {
-            self.ledger.reserve(size_of::<Lzw>())?;
-            self.lzw = Some(Box::new(Lzw::new()));
+        // The LZW tables, allocated once.
+        if self.lzw.is_empty() {
+            self.reserve(size_of::<Lzw>())?;
+            self.lzw
+                .try_reserve_exact(1)
+                .map_err(|_| Error::OutOfMemory)?;
+            self.lzw.push(Lzw::new());
         }
-        let Some(lzw) = self.lzw.as_deref_mut() else {
+        let Some(lzw) = self.lzw.first_mut() else {
             return Err(Error::OutOfMemory);
         };
 
@@ -417,19 +444,17 @@ impl Decoder {
             ..Info::default()
         };
         self.info.extensions.clear();
-        let held = (if self.lzw.is_some() {
-            size_of::<Lzw>()
-        } else {
-            0
-        })
-        .saturating_add(
-            self.info
-                .extensions
-                .capacity()
-                .saturating_mul(size_of::<Extension>()),
-        )
-        .saturating_add(self.line.capacity());
+        let held = (self.lzw.capacity() * size_of::<Lzw>()).saturating_add(self.line.capacity());
         self.ledger.reset(limits.max_alloc, held)?;
+        // The kept list is only metadata: if this call has no room for it, free it.
+        let list = self
+            .info
+            .extensions
+            .capacity()
+            .saturating_mul(size_of::<Extension>());
+        if self.ledger.reserve(list).is_err() {
+            self.info.extensions = Vec::new();
+        }
 
         // DGifOpen, then the records up to the first image descriptor.
         let mut r = Reader::new(data);
@@ -497,7 +522,7 @@ impl Decoder {
             }
             Mode::Alloc(v) => {
                 let n = compose::rgba_size(cw, ch).ok_or(Error::AllocLimit)?;
-                self.ledger.reserve(n)?;
+                self.reserve(n)?;
                 v.clear();
                 v.try_reserve_exact(n).map_err(|_| Error::OutOfMemory)?;
                 (Some(Canvas::Grow(v, n)), true)

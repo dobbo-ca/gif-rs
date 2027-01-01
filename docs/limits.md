@@ -21,7 +21,9 @@
   allocated, with `try_reserve_exact`. A growing vector is charged its whole new size, as the
   old and the new block are live together during a realloc. The extension list is the exception
   to `AllocLimit`: if it does not fit, the remaining blocks are not recorded and
-  `Info::extensions_truncated` is set; no error. So under a tight `max_alloc`, `read_info`,
+  `Info::extensions_truncated` is set; no error. If pixels (or a kept `Decoder` list from an
+  earlier file) leave no room for the list, the whole list is freed. So under a tight
+  `max_alloc`, `read_info`,
   `decode` and `decode_into` can record different lists.
 - A failed allocation that the limits allowed gives `OutOfMemory`.
 - `max_extensions` caps only the metadata vector. Extra blocks are skipped and
@@ -35,4 +37,4 @@ The flag is read per record, per decoded line, per scanned frame and at every LZ
 
 ## Reuse
 
-A `Decoder` keeps its tables and buffers. A later call makes no heap allocation if its first frame is no wider, and it has no more extension blocks, than an earlier decode on this `Decoder` (`tests/alloc.rs`).
+A `Decoder` keeps its tables and buffers. A later call makes no heap allocation if its first frame is no wider, and it has no more extension blocks, than an earlier decode on this `Decoder` (`tests/alloc.rs`). The exception: after a tight `max_alloc` made the `Decoder` free its extension list, a later call allocates it again.

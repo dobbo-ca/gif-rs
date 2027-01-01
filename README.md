@@ -40,12 +40,14 @@ There is no unlimited entry point. Every call takes a `Limits`.
 
 - `max_alloc` is the enforced peak working memory of one call. Allocations are charged before
   they are made. The extension list is the exception: if it does not fit, the remaining blocks
-  are not recorded and `Info::extensions_truncated` is set; no error.
+  are not recorded and `Info::extensions_truncated` is set; no error. If pixels leave no room
+  for the list, the whole list is freed.
 - Cancellation: every call takes `&AtomicBool`. It is checked per record, per decoded line and
   per scanned frame, and at every LZW clear code. When set, the call returns `Error::Cancelled`.
 - Reuse: keep a `gif::Decoder`, call `read_info`, then `decode_into` with your own slice
   (`info.output_size()` bytes). A later call makes no heap allocation if its first frame is no
-  wider, and it has no more extension blocks, than an earlier decode on that `Decoder`.
+  wider, and it has no more extension blocks, than an earlier decode on that `Decoder`
+  (unless a tight `max_alloc` made it free the list).
 
 ## Docs
 
