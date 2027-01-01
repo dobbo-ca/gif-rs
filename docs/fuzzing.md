@@ -9,7 +9,7 @@
 | `read_info` | `read_info` (free fn and `Decoder`) agree; on a successful decode its `Info` is equal to the decode's (extension fields excepted when either list is truncated) |
 
 Every target reads its options from the **last** byte of the input. Bit 0 picks `max_extensions`
-(0: 4, 1: 4096). Bit 1 picks the tight profile (`max_alloc` 20 KiB, `max_width` and `max_height` `1 << 10`) so `AllocLimit`, the extension-list budget and the size limits are reached; `decoder_reuse` always uses the normal one. `decoder_reuse` takes bits 2..8 as the cut point (0 means half). The normal limits are
+(0: 4, 1: 4096). Bit 1 picks the tight profile (`max_alloc` 20 KiB, `max_width` and `max_height` `1 << 10`) so `AllocLimit`, the extension-list budget and the size limits are reached; under it `decoder_reuse` compares with a fresh `decode_into` and leaves out the extension fields. `decoder_reuse` takes bits 2..8 as the cut point (0 means half). The normal limits are
 `max_alloc` 64 MiB, `max_pixels` `1 << 22`, `max_threads` 1. A raw GIF plus one byte is a valid
 input; CI appends a 0x00 byte to each seed.
 
