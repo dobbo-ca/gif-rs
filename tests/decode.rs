@@ -978,3 +978,21 @@ fn the_list_of_one_file_does_not_fail_the_next() {
     assert!(!i.extensions_truncated);
     assert!(d.decode_into(&clean, &mut out, &l, &no()).is_ok());
 }
+
+#[test]
+fn clear_codes_at_every_table_fill() {
+    // A clear after a short run must still reset what a longer run before it wrote. Few colours,
+    // so that codes the decoder has not defined yet are common.
+    let px = pixels(13, 200 * 200, 2);
+    for clears in [
+        &[1, 2, 4, 8, 16][..],
+        &[3000, 3010, 3100][..],
+        &[5000, 5001, 5200, 9000, 9040][..],
+        &[200, 4000, 4001, 4300][..],
+    ] {
+        let d = Gif::new(200, 200, &P4)
+            .image_lzw(&Img::new(200, 200), &lzw_encode(&px, 2, clears))
+            .trailer();
+        assert_eq!(ok(&d).1, rgba(&P4, &px), "{clears:?}");
+    }
+}

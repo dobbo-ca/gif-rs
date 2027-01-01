@@ -31,7 +31,8 @@
 //! (`buf_left` is `Buf[0]`, the bytes left in the sub-block, and `buf_pos` is `Buf[1]`, the
 //! offset of the next byte in the input); the tables are fixed arrays; every index is masked to
 //! 12 bits, which changes nothing because giflib's own checks keep it in range; the first byte of
-//! a new table entry comes from the trace just made, not from a second `DGifGetPrefixChar` walk.
+//! a new table entry comes from the trace just made, not from a second `DGifGetPrefixChar` walk; a
+//! clear code resets only the `Prefix` entries that can have been written, not all of them.
 
 use crate::error::Error;
 use crate::parse;
@@ -180,12 +181,13 @@ impl Lzw {
                 // EOF before the last pixel (5.2.1 has no exception for the last pixel).
                 return Err(Error::EofTooSoon);
             } else if crnt_code == clear_code {
-                // We need to start over again. A clear writes no pixel and costs an 8 KiB
-                // memset, so a flood of them is the one place the row check is too coarse.
+                // We need to start over again. A clear writes no pixel, so a flood of them is
+                // the one place the row check is too coarse.
                 if cancel.load(Ordering::Relaxed) {
                     return Err(Error::Cancelled);
                 }
-                self.prefix.fill(NO_SUCH_U16);
+                // Only entries below `running_code - 1` were written since the last clear.
+                self.prefix[..=ix(self.running_code.min(LZ_MAX_CODE))].fill(NO_SUCH_U16);
                 self.running_code = self.eof_code + 1;
                 self.running_bits = self.bits_per_pixel + 1;
                 self.max_code1 = 1 << self.running_bits;
